@@ -171,7 +171,29 @@
     border-radius: 5px; border: 1px solid var(--line); color: var(--paper-dim); margin-right: 7px; }
   .kind.ing { border-color: var(--mark); color: var(--mark); }
 
-  .trend { width: 100%; height: 190px; display: block; margin: 4px 0 2px; }
+  .trend2 { display: block; margin: 2px 0 6px; }
+  .trend2 .tph { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 9.5px; letter-spacing: .1em; fill: var(--paper-dim); }
+  .trend2 .tax { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 9.5px; fill: var(--faint); }
+  .trend2 .tgrid { stroke: var(--ink-3); stroke-width: 1; }
+  .trend2 .tlaser { stroke: var(--mark); stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; }
+  .trend2 .tpick { stroke: var(--paper); stroke-width: 1; opacity: .6; }
+  .rangechips { margin: 0 0 10px; }
+  .rangechips .chip { min-width: 0; padding: 7px 6px; font-size: 10px; }
+  .simtag { margin-left: 2px; padding: 2px 7px; border-radius: 6px; background: var(--ink-3); border: 1px dashed var(--paper-dim);
+    color: var(--paper); letter-spacing: .1em; }
+  .tread { display: flex; align-items: stretch; gap: 8px; background: var(--ink-2); border: 1px solid var(--line);
+    border-radius: 12px; padding: 8px; margin-bottom: 8px; font-size: 12.5px; color: var(--paper-dim); }
+  .treadin { flex: 1; line-height: 1.6; min-width: 0; }
+  .treadin b { color: var(--paper); font-weight: 600; }
+  .tstep { flex: 0 0 34px; background: var(--ink-3); border: 1px solid var(--line); border-radius: 9px;
+    color: var(--paper); font-size: 18px; cursor: pointer; padding: 0; }
+  .trk { display: inline-block; width: 9px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: 3px; }
+  .tavg { color: var(--faint); font-size: 11.5px; }
+  .thint { font-size: 12px; color: var(--faint); margin: 0 0 6px; }
+  .tcap { font-size: 11.5px; color: var(--faint); margin: 5px 0 12px; line-height: 1.45; }
+  .tcap div + div { margin-top: 4px; }
+  .key.kbar { width: 5px; height: 10px; background: var(--paper-dim); opacity: .45; border-radius: 1px; }
+  .key.kline { background: var(--paper-dim); }
   .legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
     font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: var(--paper-dim); }
   .key { width: 14px; height: 3px; border-radius: 2px; display: inline-block; margin-left: 8px; }
@@ -3459,49 +3481,88 @@
   // ---- honest Patterns: how likely is each difference to be chance?
   var patFilter = "all", patGuard = true, patShowAll = false, dataVersion = 0, evCache = { key: null, rows: null };
 
-  function mulberry32(a) {
-    return function () {
-      a |= 0; a = a + 0x6D2B79F5 | 0;
-      var t = Math.imul(a ^ a >>> 15, 1 | a);
-      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
-    };
+  // Skin and food both come in streaks (a bad week, a month of the same breakfast). Shuffling single days treats
+  // every day as independent, which makes chance look far too rare. Instead the food diary is slid against the
+  // skin record by two weeks or more, every possible way: streaks and flare-ups stay intact, only the timing breaks.
+  function normCdf(x) {
+    var t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
+    var y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x / 2);
+    return x >= 0 ? (1 + y) / 2 : (1 - y) / 2;
   }
-  function hashStr(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
-
-  // shuffle the day labels many times: how often does chance alone give a gap this big?
-  function shuffleP(A, B, seed) {
-    var pool = A.concat(B), na = A.length, n = pool.length, total = 0, i;
-    for (i = 0; i < n; i++) total += pool[i];
-    var obs = Math.abs(mean(A) - mean(B)), rnd = mulberry32(seed), K = 400, hit = 0, arr = pool.slice();
-    for (var k = 0; k < K; k++) {
-      var sumA = 0;
-      for (i = 0; i < na; i++) {
-        var j = i + Math.floor(rnd() * (n - i)), tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
-        sumA += arr[i];
-      }
-      var dd = Math.abs(sumA / na - (total - sumA) / (n - na));
-      if (dd >= obs - 1e-9) hit++;
+  // spots on day i against exposure on day i - lag, with the exposure record slid by s days (wrapping round).
+  // The gap is worked out inside each two-week block and then averaged, so slow ups and downs (a bad month,
+  // a treatment starting) can't make a food look guilty just because it was eaten during them.
+  var PAT_BLOCK = 14;
+  function gapAt(V, X, l, s, cut) {
+    var n = V.length, nbk = Math.ceil(n / PAT_BLOCK), sa = [], na = [], sb = [], nb = [];
+    for (var k = 0; k < nbk; k++) { sa.push(0); na.push(0); sb.push(0); nb.push(0); }
+    var SA = 0, NA = 0, SB = 0, NB = 0, SX = 0;
+    for (var i = l; i < n; i++) {
+      var v = V[i]; if (v == null) continue;
+      var x = X[(((i - l - s) % n) + n) % n]; if (x == null) continue;
+      var bk = Math.floor(i / PAT_BLOCK);
+      if (cut == null ? x > 0 : x > cut) { sa[bk] += v; na[bk]++; SA += v; NA++; SX += x; } else { sb[bk] += v; nb[bk]++; SB += v; NB++; }
     }
-    return (hit + 1) / (K + 1);
+    var wsum = 0, gsum = 0, matched = 0;
+    for (var k2 = 0; k2 < nbk; k2++) {
+      if (!na[k2] || !nb[k2]) continue;
+      var w = na[k2] * nb[k2] / (na[k2] + nb[k2]);
+      wsum += w; gsum += w * (sa[k2] / na[k2] - sb[k2] / nb[k2]); matched += Math.min(na[k2], nb[k2]);
+    }
+    return { gap: wsum ? gsum / wsum : 0, matched: matched, a: NA ? SA / NA : 0, b: NB ? SB / NB : 0, na: NA, nb: NB, hx: NA ? SX / NA : 0 };
+  }
+  function slideMin(n) { return n >= 60 ? 14 : 7; }
+  var PAT_MIN_DAYS = 10;            // fewer days than this on either side can be "weak" at most
+  function compareSeries(V, X, l, byAmount) {
+    var n = V.length, cut = null;
+    if (byAmount) {
+      var xs = [];
+      for (var i = l; i < n; i++) if (V[i] != null && X[i - l] != null) xs.push(X[i - l]);
+      if (xs.length < 6) return null;
+      cut = median(xs); if (cut <= 0) cut = 0;             // a median of zero means most days have none: any vs none
+    }
+    var o = gapAt(V, X, l, 0, cut);
+    if (o.na < 3 || o.nb < 3) return null;
+    var lo = slideMin(n);
+    var row = { a: o.a, b: o.b, delta: o.gap, na: o.na, nb: o.nb, cut: cut, hiAvg: byAmount ? Math.round(o.hx) : null,
+                p: null, pe: null, slides: 0, lo: lo, steady: o.matched < 3 };
+    if (row.steady) return row;                           // always or never eaten within each fortnight: can't separate from the time
+    var D = [];
+    for (var sh = lo; sh <= n - lo; sh++) {
+      var g = gapAt(V, X, l, sh, cut);
+      if (g.matched >= 3) D.push(g.gap);
+    }
+    row.slides = D.length;
+    if (D.length < 10) return row;                         // too little history to check timing yet
+    var mu = mean(D), sd = 0;
+    D.forEach(function (x) { sd += (x - mu) * (x - mu); });
+    sd = Math.sqrt(sd / (D.length - 1));
+    var dev = Math.abs(row.delta - mu), ext = 0;
+    D.forEach(function (x) { if (Math.abs(x - mu) >= dev - 1e-9) ext++; });
+    row.pe = (ext + 1) / (D.length + 1);                    // share of slides with a gap at least this big
+    row.p = sd > 0 ? 2 * (1 - normCdf(dev / sd)) : 1;      // the same, read off the spread of the slides
+    return row;
   }
 
   // Benjamini-Hochberg: with ~100 things compared, about 5 look "significant" by luck alone
   function adjustQ(rows) {
+    rows = rows.filter(function (r) { return r.p != null; });
     var m = rows.length, order = rows.slice().sort(function (a, b) { return a.p - b.p; }), run = 1;
     for (var i = m - 1; i >= 0; i--) { run = Math.min(run, order[i].p * m / (i + 1)); order[i].q = run; }
   }
 
-  function rateEvidence(rows, key) {
-    rows.forEach(function (r) { r.p = shuffleP(r.A, r.B, hashStr(key + "|" + r.tag)); });
+  function rateEvidence(rows) {
     adjustQ(rows);
     rows.forEach(function (r) {
-      r.ev = r.q < 0.10 ? "strong" : r.p < 0.05 ? "weak" : "none";
+      // strong: survives allowing for every comparison AND almost no slide gives a gap this big
+      r.ev = r.p == null ? "none"
+           : (r.q < 0.10 && r.pe < 0.05 && r.na >= PAT_MIN_DAYS && r.nb >= PAT_MIN_DAYS) ? "strong"
+           : r.p < 0.05 ? "weak" : "none";
       var n = r.na + r.nb, share = r.na / n;
       r.flag = r.byAmount ? null : share >= 0.85 ? "almost every day" : share <= 0.15 ? "rare" : null;
     });
     var rank = { strong: 0, weak: 1, none: 2 };
-    rows.sort(function (a, b) { return (rank[a.ev] - rank[b.ev]) || (a.p - b.p) || (Math.abs(b.delta) - Math.abs(a.delta)); });
+    rows.sort(function (a, b) { return (rank[a.ev] - rank[b.ev]) || ((a.p == null ? 2 : a.p) - (b.p == null ? 2 : b.p)) || (Math.abs(b.delta) - Math.abs(a.delta)); });
     return rows;
   }
 
@@ -3509,19 +3570,35 @@
   // "not written down" into "not eaten", so food rows leave those days out
   function underLogged() {
     var counts = [], out = {};
-    for (var d in state.days) { var e = state.days[d]; if (touched(e)) counts.push((dayView(e).f || []).length); }
+    // supplement-stack parts don't say whether meals were written down (and counting them made every
+    // day before the stack started look half-logged), so only the foods themselves count
+    var real = function (e) { return (e.f || []).filter(function (k) { var f = foodByName(k, e); return !(f && isStack(f)); }).length; };
+    for (var d in state.days) { var e = state.days[d]; if (touched(e)) counts.push(real(e)); }
     if (counts.length < 10) return out;
     var med = median(counts), cut = Math.max(3, med * 0.5);
-    for (var d2 in state.days) { var e2 = state.days[d2]; if (touched(e2) && (dayView(e2).f || []).length < cut) out[d2] = 1; }
+    for (var d2 in state.days) { var e2 = state.days[d2]; if (touched(e2) && real(e2) < cut) out[d2] = 1; }
     return out;
   }
 
   function evidenceRows(l, m) {
     var key = [l, m, mode, patFilter, patGuard ? 1 : 0, dataVersion, Object.keys(state.days).length].join("|");
     if (evCache.key === key) return evCache.rows;
-    var rows = rateEvidence(analyse(l, m), key);
+    var rows = rateEvidence(analyse(l, m));
     evCache = { key: key, rows: rows };
     return rows;
+  }
+
+  // one line per row: how many days on each side, then the same-fortnight gap the verdict is based on
+  function patMeta(r) {
+    var amt = Math.abs(r.delta).toFixed(1), dir = r.delta > 0 ? "more" : "fewer";
+    var sides = r.byAmount ? r.na + " heavier days (~" + r.hiAvg + " g) vs " + r.nb + " lighter"
+              : r.routine ? "skipped " + r.na + " days, done " + r.nb
+              : "on " + r.na + " days, not on " + r.nb;
+    if (r.steady) return sides + " \u00B7 always or never there within each two weeks, so it can\u2019t be told apart from the time it happened";
+    var gap = Math.abs(r.delta) < 0.05 ? "no gap" : amt + " " + dir + " spots " + (r.byAmount ? "on heavier days" : r.routine ? "after skipping" : "after it")
+            + " than other days in the same two weeks";
+    return sides + " \u00B7 " + gap + (r.pe == null ? " \u00B7 not enough history to check timing"
+         : " \u00B7 as big in " + (r.pe < 0.01 ? "<1" : Math.round(r.pe * 100)) + "% of slides");
   }
 
   function vPatterns() {
@@ -3562,10 +3639,15 @@
             + 'weeks of logging usually does it.') + '</div>';
     } else {
       var nNone = res.filter(function (r) { return r.ev === "none"; }).length;
-      h += '<div class="note" style="margin-bottom:16px"><b>' + res.length + ' things compared.</b> For each one the app '
-         + 'shuffles your days at random 400 times to see how often chance alone gives a gap this big, then allows for '
-         + 'comparing ' + res.length + ' things at once. <span class="ev strong">strong</span> is unlikely to be chance. '
-         + '<span class="ev weak">weak</span> could easily be chance at this many comparisons. Rows with no evidence are folded away.'
+      var slides = res.reduce(function (mx, r) { return Math.max(mx, r.slides || 0); }, 0);
+      h += '<div class="note" style="margin-bottom:16px"><b>' + res.length + ' things compared.</b> Each one is compared with other days '
+         + 'in the same two weeks, so nothing gets blamed for a bad month it just happened to fall in. The number on the right is that gap. '
+         + 'Skin and food both run in streaks, so to judge chance the app slides your food diary ' + ((res[0] && res[0].lo) || 14)
+         + '+ days out of line with your skin, every way it can (' + slides + ' slides), and allows for ' + res.length + ' comparisons at once. '
+         + '<span class="ev strong">strong</span> is unlikely to be chance (needs ' + PAT_MIN_DAYS + '+ days with and without). '
+         + '<span class="ev weak">weak</span> could easily be chance. '
+         + (slides < 10 ? '<b>About a month of logging is needed before timing can be checked</b>, so nothing is rated yet. ' : '')
+         + 'Rows with no evidence are folded away.'
          + (thinN ? ' ' + thinN + ' thinly logged days are left out of food rows, so "not written down" doesn\'t count as "not eaten".' : '')
          + ' <b>Correlation, not cause.</b></div>';
       var shown = res.filter(function (r) { return patShowAll || r.ev !== "none"; });
@@ -3580,12 +3662,7 @@
                + (r.peaked ? "per meal" : "by amount") + '</span>' : '')
            + (r.flag ? '<span class="kind flagk">' + r.flag + '</span>' : '')
            + '</div><div class="rowmeta">'
-           + (r.byAmount
-               ? r.a.toFixed(1)+' on heavier days, ~'+r.hiAvg+'g ('+r.na+'d) · '+r.b.toFixed(1)+' on lighter days ('+r.nb+'d)'
-               : r.routine
-               ? r.a.toFixed(1)+' after skipping ('+r.na+'d) · '+r.b.toFixed(1)+' after doing it ('+r.nb+'d)'
-               : r.a.toFixed(1)+' with ('+r.na+'d) · '+r.b.toFixed(1)+' without ('+r.nb+'d)')
-           + ' · as big in ' + (r.p < 0.01 ? '<1' : Math.round(r.p * 100)) + '% of shuffles'
+           + patMeta(r)
            + '</div></div>'
            + '<div class="delta '+cls+'">'+(r.delta>0?"+":"")+r.delta.toFixed(1)+'</div></div>';
       });
@@ -3594,123 +3671,358 @@
     return h+'</div>';
   }
 
-  // ---- trend chart: spots over time, with any number of groups overlaid
-  var TRENDCOLS = ["#4FBFA8","#E8B84B","#7FA6E8","#C88CE0","#E89A5B","#8FD46A"];
-  var TRENDABLE = ["Dairy","Added sugar","Sugar (from labels)","High GI","Whey / casein","Gluten / wheat",
+  // ---- trend chart: spots and each picked food group get their own panel on one real date axis.
+  // Every panel has its own labelled scale (no hidden second scale). Bars are single days, the line
+  // averages the last 7 days, and a day with nothing written down stays blank instead of reading as 0.
+  var TRENDCOLS = ["#5B8FE0","#BB9A1E","#2FA58F","#DB7A3A","#A874D6","#6FB24A"];   // checked for colour-blind separation on the dark background
+  var GICARB_T = "Carbs from high-GI foods";
+  var TRENDABLE = ["Dairy","Added sugar","Sugar (from labels)","High GI",GICARB_T,"Whey / casein","Gluten / wheat",
                    "Red meat","Seed oils","Caffeine","Artificial sweetener","Cocoa / chocolate"];
+  var TREND_SHORT = { "Sugar (from labels)": "Label sugar", "Whey / casein": "Whey", "Gluten / wheat": "Gluten",
+                      "Artificial sweetener": "Sweetener", "Cocoa / chocolate": "Cocoa" };
+  TREND_SHORT[GICARB_T] = "High-GI carbs";
+  function isNutLine(t) { return t === SUGAR_T || t === GICARB_T; }
+  var TREND_RANGES = [[30, "30 days"], [60, "60 days"], [90, "90 days"], [0, "All"]];
+  var trendRange = 60, trendPick = null, trendCache = { key: null, data: null };
+
+  function isTestDay(e) { return !!(e && e.t && e.t.some(function (x) { return /^TEST LOG/.test(x); })); }
+
+  // every calendar day in the chosen range, ending on the last day in the log
+  function trendDates() {
+    var ks = Object.keys(state.days).sort();
+    if (ks.length < 5) return null;
+    var end = ks[ks.length - 1], start = ks[0];
+    if (trendRange && diffDays(start, end) + 1 > trendRange) start = shift(end, -(trendRange - 1));
+    var out = [];
+    for (var d = start; d <= end; d = shift(d, 1)) out.push(d);
+    return out;
+  }
+
+  // mean of this day and the six before it, over the days that have a value; blank when fewer than 4 do
+  function avg7(v) {
+    return v.map(function (_, i) {
+      var s = 0, n = 0;
+      for (var j = Math.max(0, i - 6); j <= i; j++) if (v[j] != null) { s += v[j]; n++; }
+      return n >= 4 ? s / n : null;
+    });
+  }
+
+  function hasTag(f, nm, tags) {
+    var bn = baseName(nm), hit = function (fl) { return tags.some(function (t) { return (fl || []).indexOf(t) >= 0; }); };
+    return tags.indexOf(bn) >= 0 || hit(f.fl) || (f.items || []).some(function (it) { return hit(it.fl); });
+  }
+
+  // grams of one nutrient for a day from nutrition tables (all foods, or only foods with one flag), and how much
+  // of it rests on an estimate: typical values instead of the product's own label, or a portion that wasn't weighed
+  function nutLine(e, key, flag) {
+    if (!e) return null;
+    var v = dayView(e);
+    if (!v || !v.f || !v.f.length) return null;            // no food written down: blank, not "ate none"
+    var r = { g: 0, est: 0, known: 0, of: 0 };
+    v.f.forEach(function (nm) {
+      var f = foodByName(nm, v);
+      if (f && f.nutSkip) return;
+      if (flag && !(f && !isStack(f) && hasTag(f, nm, [flag]))) return;
+      r.of++;
+      var g = servingNut(f, (v.fa && v.fa[nm]) || 1, key);
+      if (g == null) return;
+      r.known++; r.g += g;
+      if (f.nutTyp || f.szEst) r.est += g;
+    });
+    return r;
+  }
+  // label sugar: blank when most of the day's foods have no sugar value; high-GI carbs: blank when most of the
+  // day's high-GI foods have no carbs value (a day with no high-GI food at all is a real 0)
+  function nutDayValue(r, flagged) {
+    if (!r) return null;
+    if (!r.of) return flagged ? 0 : null;
+    return r.known / r.of >= SUGAR_MIN_COVER ? Math.round(r.g) : null;
+  }
+
+  // one food group (or several combined) on one day, the way the chart counts it: how many foods contain it,
+  // grams where portion and ingredient share are both known (and how much of that rests on an estimated portion),
+  // the biggest sitting, and how many of those foods have no grams (they add 0 g instead of a guessed amount)
+  function groupDay(e, tags) {
+    var v = dayView(e);
+    if (!v || !v.f || !v.f.length) return null;
+    var r = { n: 0, g: 0, gEst: 0, miss: 0, peak: 0, peakEst: 0 }, sit = {}, sitEst = {};
+    var hit = function (fl) { return tags.some(function (t) { return (fl || []).indexOf(t) >= 0; }); };
+    v.f.forEach(function (nm) {
+      var f = foodByName(nm, v); if (!f || isStack(f)) return;   // a stack counts through its parts
+      if (!hasTag(f, nm, tags)) return;
+      var byName = tags.indexOf(baseName(nm)) >= 0, items = f.items || [];
+      r.n++;
+      var grams = 0, ok = !!(f.sz && f.u !== "piece");
+      if (ok) {
+        var amount = ((v.fa && v.fa[nm]) || 1) * f.sz;
+        if (byName) grams = amount;
+        else {
+          var pct = 0, flagged = 0;
+          items.forEach(function (it) { if (!hit(it.fl)) return; flagged++; if (it.p) pct += it.p; else ok = false; });
+          if (!flagged) ok = false;                        // flagged on the food, but no ingredient share to weigh
+          grams = amount * pct / 100;
+        }
+      }
+      if (!ok) r.miss++;
+      var est = f.szEst ? grams : 0;
+      r.g += grams; r.gEst += est;
+      var gid = (v.m && v.m[nm] != null) ? "g" + v.m[nm] : "solo:" + nm;
+      sit[gid] = (sit[gid] || 0) + grams; sitEst[gid] = (sitEst[gid] || 0) + est;
+    });
+    for (var k in sit) if (sit[k] > r.peak) { r.peak = sit[k]; r.peakEst = sitEst[k]; }
+    return r;
+  }
+
+  // servings of foods with neither an ingredient list nor any flag: nothing is known about what is in them
+  function noInfoFoods(e) {
+    var v = dayView(e), c = 0;
+    if (!v || !v.f) return 0;
+    v.f.forEach(function (nm) {
+      var f = foodByName(nm, v);
+      if (!f || (!isStack(f) && !(f.items && f.items.length) && !(f.fl && f.fl.length))) c++;
+    });
+    return c;
+  }
+
+  function niceMax(m, floor) {
+    m = Math.max(m, floor);
+    var p = Math.pow(10, Math.floor(Math.log(m) / Math.LN10)), steps = [1, 2, 3, 4, 5, 6, 8, 10];
+    for (var i = 0; i < steps.length; i++) if (steps[i] * p >= m - 1e-9) return steps[i] * p;
+    return 10 * p;
+  }
+  // true where any day in the 7-day window behind the average had estimated grams
+  function estWin(est) {
+    return est.map(function (_, i) {
+      for (var j = Math.max(0, i - 6); j <= i; j++) if (est[j] > 0) return true;
+      return false;
+    });
+  }
+
+  function trendData() {
+    var dates = trendDates();
+    if (!dates) return null;
+    var key = [dataVersion, measure, mode, trendRange, trendGroups.join("|"), trendSum ? 1 : 0,
+               dates[0], dates[dates.length - 1]].join("~");
+    if (trendCache.key === key) return trendCache.data;
+    var all = [];                                           // six extra days in front, so the first averages are full
+    for (var d = shift(dates[0], -6); d <= dates[dates.length - 1]; d = shift(d, 1)) all.push(d);
+    var cut = all.length - dates.length;
+    var sv = all.map(function (k) { return metric(state.days[k], measure); });
+    var panels = [{ name: MEASURES.filter(function (m) { return m[0] === measure; })[0][1], kind: "spots", unit: "", col: "#E4737E",
+                    spots: true, v: sv.slice(cut), a: avg7(sv).slice(cut) }];
+    // food panels follow the Patterns chips above: Ate it or not = foods per day, Daily total = grams,
+    // Biggest meal = grams in the largest sitting. Label sugar and high-GI carbs are always grams from nutrition tables.
+    var flags = trendGroups.filter(function (t) { return !isNutLine(t); }), combine = trendSum && flags.length > 1;
+    var defs = combine ? [{ name: "Any of " + flags.length + " groups", tags: flags, sum: true }] : [];
+    trendGroups.forEach(function (t) {
+      if (isNutLine(t)) defs.push({ name: t, nut: t === SUGAR_T ? "sugar" : "carbs", flag: t === GICARB_T ? "High GI" : null });
+      else if (!combine) defs.push({ name: t, tags: [t] });
+    });
+    defs.forEach(function (g) {
+      var vals = [], est = [], ns = [], ms = [];
+      all.forEach(function (k) {
+        var e = state.days[k];
+        if (g.nut) {
+          var r1 = nutLine(e, g.nut, g.flag), v1 = nutDayValue(r1, !!g.flag);
+          vals.push(v1); est.push(v1 == null ? 0 : r1.est); ns.push(r1 ? r1.of : 0); ms.push(r1 ? r1.of - r1.known : 0);
+          return;
+        }
+        var r = e ? groupDay(e, g.tags) : null;
+        if (!r) { vals.push(null); est.push(0); ns.push(0); ms.push(0); return; }
+        vals.push(mode === "presence" ? r.n : Math.round(mode === "peak" ? r.peak : r.g));
+        est.push(mode === "presence" ? 0 : (mode === "peak" ? r.peakEst : r.gEst));
+        ns.push(r.n); ms.push(r.miss);
+      });
+      var ci = trendGroups.indexOf(g.name), aw = estWin(est);
+      panels.push({ name: g.name, kind: g.nut ? "nut" : "flag", nut: g.nut || null, unit: g.nut || mode !== "presence" ? "g" : "foods",
+                    col: g.sum ? "#ECEAF4" : TRENDCOLS[Math.max(0, ci) % TRENDCOLS.length],
+                    v: vals.slice(cut), a: avg7(vals).slice(cut), est: est.slice(cut), aEst: aw.slice(cut),
+                    n: ns.slice(cut), miss: ms.slice(cut) });
+    });
+    panels.forEach(function (p) {                         // how complete and how estimated each line is over the range shown
+      if (p.spots) return;
+      var tn = 0, tm = 0, tg = 0, te = 0;
+      p.v.forEach(function (v, i) {
+        tn += p.n[i]; tm += p.miss[i];
+        if (v != null && p.unit === "g") { tg += v; te += p.est[i]; }
+      });
+      p.cover = tn ? (tn - tm) / tn : null; p.estShare = tg ? Math.min(1, te / tg) : 0; p.anyEst = te > 0;
+    });
+    var anyFlag = defs.some(function (g) { return !g.nut; });
+    var rtIds = routineSteps().map(function (s3) { return s3.id; });
+    var data = {
+      dates: dates, panels: panels,
+      laser: dates.map(function (k) { var e = state.days[k]; return !!(e && e.t && e.t.indexOf(LASER) >= 0); }),
+      rt: dates.map(function (k) { return routineState(state.days[k], rtIds); }),
+      test: dates.some(function (k) { return isTestDay(state.days[k]); }),
+      unk: dates.map(function (k) { return anyFlag && state.days[k] ? noInfoFoods(state.days[k]) : 0; })
+    };
+    trendCache = { key: key, data: data };
+    return data;
+  }
+
+  function pct(x) { return x > 0 && x < 0.01 ? "<1%" : Math.round(100 * x) + "%"; }
+  function trendCaption(T) {
+    var lines = [], P = T.panels.filter(function (p) { return !p.spots; });
+    var anyEst = P.some(function (p) { return p.anyEst; });
+    lines.push("Blank = nothing logged that day. Each panel has its own scale."
+      + (anyEst ? " ~ = partly estimated: a portion that wasn’t weighed, or typical values instead of the product’s own label." : ""));
+    if (!P.length) { lines.push("Pick food groups below to add them under the spots."); return lines; }
+    var flagP = P.filter(function (p) { return p.kind === "flag"; });
+    if (flagP.length && mode === "presence")
+      lines.push("Food panels count the foods that contain it each day; amounts don’t matter (switch to Daily total for grams).");
+    P.forEach(function (p) {
+      var nm = TREND_SHORT[p.name] || p.name;
+      if (p.kind === "flag" && mode !== "presence" && p.cover != null)
+        lines.push(nm + ": " + pct(p.cover) + " of servings have grams (portion and ingredient share both known); the rest add 0 g."
+          + (p.anyEst ? " " + pct(p.estShare) + " of the grams are estimated." : ""));
+      if (p.nut === "sugar")
+        lines.push("Label sugar: all sugar from nutrition tables, fruit and milk sugar included."
+          + (p.cover != null ? " " + pct(p.cover) + " of servings have a value." : "")
+          + (p.anyEst ? " " + pct(p.estShare) + " of the grams are estimated." : "") + " Blank on days where most foods have no value.");
+      if (p.nut === "carbs")
+        lines.push("High-GI carbs: carbohydrate from nutrition tables, only in foods flagged High GI."
+          + (p.cover != null ? " " + pct(p.cover) + " of those servings have a value." : "")
+          + (p.anyEst ? " " + pct(p.estShare) + " of the grams are estimated." : "") + " Blank on days where most of them have none.");
+    });
+    if (flagP.length) {
+      var unk = T.unk.reduce(function (a, b) { return a + b; }, 0);
+      if (unk) lines.push(unk + (unk === 1 ? " serving is a food" : " servings are foods") + " with no ingredient info, so "
+        + (unk === 1 ? "it isn’t" : "they aren’t") + " counted in any group.");
+    }
+    if (T.test) lines.push("Test log: the spots are simulated and some foods’ ingredient lists are estimates.");
+    return lines;
+  }
 
   function trendChart() {
-    var ks = Object.keys(state.days).sort();
-    if (ks.length < 5) return "";
-    if (ks.length > 60) ks = ks.slice(-60);
+    var T = trendData();
+    if (!T) return "";
+    var dates = T.dates, n = dates.length, P = T.panels;
+    var W = Math.round(Math.max(260, Math.min(528, (window.innerWidth || 390) - 32)));
+    var PL = 30, PR = 4, HEAD = 17, GAP = 14, AXIS = 18;
+    var bw = (W - PL - PR) / n, x = function (i) { return PL + (i + 0.5) * bw; };
+    var pick = trendPick ? dates.indexOf(trendPick) : -1;
+    var top = 0, rows = [];
+    P.forEach(function (p) { var ph = p.spots ? 96 : 48; rows.push({ y: top + HEAD, h: ph }); top += HEAD + ph + GAP; });
+    var rtRow = null;
+    if (T.rt.some(function (v) { return v != null; })) { rtRow = top + 12; top += 12 + 4 + GAP; }
+    var H = top - GAP + AXIS;
+    var bwid = Math.max(1, Math.min(8, bw * 0.66)), F = function (v) { return v.toFixed(1); };
 
-    var spots = ks.map(function (k) { return metric(state.days[k], measure); });
-    var series = trendGroups.map(function (t) {
-      return { name: t, v: ks.map(function (k) {
-        if (t === SUGAR_T) {
-          var nd = nutDay(state.days[k], "sugar");
-          return (nd.of && nd.known / nd.of >= SUGAR_MIN_COVER) ? nd.g : null;   // mostly unknown: leave a gap
-        }
-        return dose(state.days[k], t);
-      }) };
-    });
-    if (trendSum && series.length > 1) {
-      var summed = ks.map(function (_, i) {
-        var anyGap = series.some(function (s2) { return s2.v[i] == null; });
-        return anyGap ? null : series.reduce(function (a, s2) { return a + s2.v[i]; }, 0);
+    var s = '<svg class="trend2" viewBox="0 0 ' + W + ' ' + H + '" width="100%" preserveAspectRatio="xMinYMin meet" role="img" aria-label="Trend chart">';
+    P.forEach(function (p, pi) {
+      var r = rows[pi], base = r.y + r.h, mx = 0;
+      p.v.forEach(function (v) { if (v != null && v > mx) mx = v; });
+      var M = niceMax(mx, p.spots ? 3 : 1), yv = function (v) { return base - (v / M) * r.h; };
+      var unitTxt = p.spots ? "per day" : p.nut === "sugar" ? "g sugar per day" : p.nut === "carbs" ? "g carbs per day"
+                  : mode === "presence" ? "foods per day" : mode === "peak" ? "g in biggest meal" : "g per day";
+      if (p.anyEst) unitTxt = "~" + unitTxt;
+      var head = (TREND_SHORT[p.name] || p.name).toUpperCase() + " · " + unitTxt.toUpperCase();
+      var cov = (p.kind === "flag" && mode !== "presence" && p.cover != null) ? " · " + pct(p.cover) + " HAVE GRAMS" : "";
+      if ((head + cov).length * 6.6 > W - PL - 19) cov = "";            // no room: the caption still says it
+      s += '<rect x="' + PL + '" y="' + (r.y - 11) + '" width="10" height="3" rx="1.5" fill="' + p.col + '"/>'
+        + '<text x="' + (PL + 15) + '" y="' + (r.y - 7) + '" class="tph">' + esc(head + cov) + '</text>';
+      [0, 0.5, 1].forEach(function (g) {
+        var gy = base - g * r.h;
+        s += '<line x1="' + PL + '" y1="' + F(gy) + '" x2="' + (W - PR) + '" y2="' + F(gy) + '" class="tgrid"/>';
+        if (g !== 0.5) s += '<text x="' + (PL - 5) + '" y="' + F(gy + 3.5) + '" class="tax" text-anchor="end">' + (g ? M : 0) + '</text>';
       });
-      series = [{ name: "combined (" + trendGroups.length + " groups)", v: summed, sum: true }];
+      T.laser.forEach(function (on, i) {
+        if (on) s += '<line x1="' + F(x(i)) + '" y1="' + r.y + '" x2="' + F(x(i)) + '" y2="' + base + '" class="tlaser"/>';
+      });
+      p.v.forEach(function (v, i) {                         // a logged zero gets a short tick, so it differs from a blank day
+        if (v == null) return;
+        if (v <= 0) { s += '<rect x="' + F(x(i) - bwid / 2) + '" y="' + (base - 1.5) + '" width="' + F(bwid) + '" height="1.5" fill="' + p.col + '" opacity=".5"/>'; return; }
+        var y0 = yv(v);
+        s += '<rect x="' + F(x(i) - bwid / 2) + '" y="' + F(y0) + '" width="' + F(bwid) + '" height="' + F(base - y0)
+          + '" rx="' + F(Math.min(2, bwid / 3)) + '" fill="' + p.col + '" opacity=".34"/>';
+      });
+      var seg = [];
+      var flush = function () {
+        if (seg.length > 1) s += '<polyline points="' + seg.join(" ") + '" fill="none" stroke="' + p.col + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+        else if (seg.length === 1) { var q = seg[0].split(","); s += '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="1.6" fill="' + p.col + '"/>'; }
+        seg = [];
+      };
+      p.a.forEach(function (v, i) { if (v == null) return flush(); seg.push(F(x(i)) + "," + F(yv(v))); });
+      flush();
+      if (pick >= 0 && p.a[pick] != null) s += '<circle cx="' + F(x(pick)) + '" cy="' + F(yv(p.a[pick])) + '" r="3.5" fill="' + p.col + '" stroke="#12162A" stroke-width="2"/>';
+    });
+    if (rtRow != null) {
+      s += '<text x="' + PL + '" y="' + (rtRow - 4) + '" class="tph">ROUTINE</text>';
+      T.rt.forEach(function (v, i) {
+        if (v == null) return;
+        s += '<rect x="' + F(x(i) - Math.max(1, bwid / 2)) + '" y="' + rtRow + '" width="' + F(Math.max(2, bwid)) + '" height="4" rx="1" fill="'
+          + (v === 1 ? "#E4737E" : "#4FBFA8") + '" opacity=".85"/>';
+      });
     }
-
-    var W = 700, H = 200, PL = 34, PR = 10, PT = 14, PB = 26;
-    var iw = W - PL - PR, ih = H - PT - PB;
-    var sMax = Math.max(3, Math.max.apply(null, spots.map(function (v) { return v == null ? 0 : v; })));
-    var oMax = 1;
-    series.forEach(function (s2) { oMax = Math.max(oMax, Math.max.apply(null, s2.v)); });
-    var x = function (i) { return PL + (ks.length < 2 ? 0 : i * iw / (ks.length - 1)); };
-    var ys = function (v) { return PT + ih - (v / sMax) * ih; };
-    var yo = function (v) { return PT + ih - (v / oMax) * ih; };
-
-    var h = '<div class="grp"><div class="grph">Trend</div>'
-      + '<svg class="trend" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">';
-    for (var g = 0; g <= 2; g++) {
-      var gy = PT + ih - (g / 2) * ih;
-      h += '<line x1="' + PL + '" y1="' + gy.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + gy.toFixed(1)
-        + '" stroke="#262E52" stroke-width="1"/>'
-        + '<text x="4" y="' + (gy + 4).toFixed(1) + '" fill="#5B639A" font-size="11">'
-        + Math.round(sMax * g / 2) + '</text>';
-    }
-    ks.forEach(function (k, i) {
-      if ((state.days[k].t || []).indexOf(LASER) >= 0)
-        h += '<line x1="' + x(i).toFixed(1) + '" y1="' + PT + '" x2="' + x(i).toFixed(1)
-          + '" y2="' + (PT + ih) + '" stroke="#E8B84B" stroke-width="1" stroke-dasharray="3 3" opacity=".6"/>';
+    if (pick >= 0) s += '<line x1="' + F(x(pick)) + '" y1="0" x2="' + F(x(pick)) + '" y2="' + (H - AXIS) + '" class="tpick"/>';
+    // dates: first and last day, plus month starts where they fit
+    var axY = H - AXIS + 13, CH = 5.8, lab = [];
+    var put = function (i, t, a) {
+      var w = t.length * CH, x0 = a === "start" ? x(i) - bwid / 2 : a === "end" ? x(i) + bwid / 2 - w : x(i) - w / 2;
+      x0 = Math.max(0, Math.min(W - w, x0));
+      for (var q = 0; q < lab.length; q++) if (x0 < lab[q].x1 + 8 && x0 + w > lab[q].x0 - 8) return;
+      lab.push({ x0: x0, x1: x0 + w, t: t });
+    };
+    var dm = function (k) { return parseD(k).toLocaleDateString(undefined, { day: "numeric", month: "short" }); };
+    put(0, dm(dates[0]), "start"); put(n - 1, dm(dates[n - 1]), "end");
+    dates.forEach(function (k, i) {
+      if (k.slice(8) !== "01" || i === 0 || i === n - 1) return;
+      s += '<line x1="' + F(x(i)) + '" y1="' + (H - AXIS) + '" x2="' + F(x(i)) + '" y2="' + (H - AXIS + 3) + '" class="tgrid"/>';
+      put(i, parseD(k).toLocaleDateString(undefined, { month: "short" }), "middle");
     });
-    series.forEach(function (s2, si) {
-      var col = s2.sum ? "#FFFFFF" : TRENDCOLS[si % TRENDCOLS.length];
-      var segs = [], cur = [];
-      s2.v.forEach(function (v, i) {
-        if (v == null) { if (cur.length) segs.push(cur); cur = []; return; }
-        cur.push([x(i).toFixed(1), yo(v).toFixed(1)]);
+    lab.forEach(function (l) { s += '<text x="' + F(l.x0) + '" y="' + axY + '" class="tax">' + esc(l.t) + '</text>'; });
+    dates.forEach(function (k, i) {
+      s += '<rect data-tday="' + k + '" x="' + (PL + i * bw).toFixed(2) + '" y="0" width="' + bw.toFixed(2) + '" height="' + (H - AXIS + 4) + '" fill="transparent"/>';
+    });
+    s += '</svg>';
+
+    var read;
+    if (pick >= 0) {
+      var parts = P.map(function (p) {
+        var v = p.v[pick], a = p.a[pick], ev = !p.spots && p.est[pick] > 0, ea = !p.spots && p.aEst[pick];
+        var fv = function (z) { return p.unit === "g" ? (ev ? "~" : "") + Math.round(z) + " g" : p.unit === "foods" ? z + (z === 1 ? " food" : " foods") : String(z); };
+        var fa = function (z) { return p.unit === "g" ? (ea ? "~" : "") + Math.round(z) + " g" : z.toFixed(1); };
+        var notes = [];
+        if (a != null) notes.push("7-day avg " + fa(a));
+        if (v != null && ev) notes.push(Math.round(p.est[pick]) + " g of it estimated");
+        if (v != null && p.kind === "flag" && mode !== "presence" && p.miss[pick])
+          notes.push(p.miss[pick] + (p.miss[pick] === 1 ? " food" : " foods") + " without grams");
+        if (p.kind === "nut" && p.miss[pick])
+          notes.push(p.miss[pick] + (p.miss[pick] === 1 ? " food" : " foods") + " without a value");
+        return '<div><span class="trk" style="background:' + p.col + '"></span>' + esc(TREND_SHORT[p.name] || p.name) + ' <b>'
+          + (v == null ? "not logged" : fv(v)) + '</b>' + (notes.length ? ' <span class="tavg">' + notes.join(" · ") + '</span>' : '') + '</div>';
       });
-      if (cur.length) segs.push(cur);
-      segs.forEach(function (sg) {
-        if (sg.length === 1) { h += '<circle cx="' + sg[0][0] + '" cy="' + sg[0][1] + '" r="2.5" fill="' + col + '"/>'; return; }
-        h += '<polyline points="' + sg.map(function (q) { return q.join(","); }).join(" ") + '" fill="none" stroke="' + col
-          + '" stroke-width="' + (s2.sum ? 2.5 : 2) + '" opacity="' + (s2.sum ? ".9" : ".8") + '"/>';
-      });
-    });
-    var sp = [], seg = [];
-    spots.forEach(function (v, i) {
-      if (v == null) { if (seg.length) sp.push(seg); seg = []; return; }
-      seg.push(x(i).toFixed(1) + "," + ys(v).toFixed(1));
-    });
-    if (seg.length) sp.push(seg);
-    sp.forEach(function (segment) {
-      h += '<polyline points="' + segment.join(" ") + '" fill="none" stroke="#E4737E" stroke-width="2.5"/>';
-    });
-    spots.forEach(function (v, i) {
-      if (v == null || v === 0) return;
-      h += '<circle cx="' + x(i).toFixed(1) + '" cy="' + ys(v).toFixed(1) + '" r="3" fill="#E4737E"/>';
-    });
-    // routine strip: red where a step was skipped, green where every step was recorded done
-    var rtIds = routineSteps().map(function (s3) { return s3.id; }), rtAny = false;
-    ks.forEach(function (k, i) {
-      var st = routineState(state.days[k], rtIds);
-      if (st == null) return;
-      rtAny = true;
-      h += '<rect x="' + (x(i) - 2).toFixed(1) + '" y="' + (PT + ih + 3) + '" width="4" height="4" rx="1" fill="'
-        + (st === 1 ? "#E4737E" : "#4FBFA8") + '" opacity=".85"/>';
-    });
-    h += '<text x="' + PL + '" y="' + (H - 6) + '" fill="#5B639A" font-size="11">'
-      + parseD(ks[0]).toLocaleDateString(undefined, { day: "numeric", month: "short" }) + '</text>'
-      + '<text x="' + (W - PR) + '" y="' + (H - 6) + '" text-anchor="end" fill="#5B639A" font-size="11">'
-      + parseD(ks[ks.length - 1]).toLocaleDateString(undefined, { day: "numeric", month: "short" }) + '</text>'
-      + '</svg>';
+      if (T.laser[pick]) parts.push('<div><span class="trk" style="background:#E8B84B"></span>Laser session</div>');
+      if (T.unk[pick]) parts.push('<div class="tavg">' + T.unk[pick] + (T.unk[pick] === 1 ? ' food' : ' foods')
+        + ' with no ingredient info that day (not counted in any group)</div>');
+      read = '<div class="tread"><button class="tstep" data-tstep="-1" aria-label="Previous day">‹</button><div class="treadin"><b>'
+        + esc(parseD(dates[pick]).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })) + '</b>'
+        + parts.join("") + '</div><button class="tstep" data-tstep="1" aria-label="Next day">›</button></div>';
+    } else read = '<div class="thint">Tap the chart to read one day’s numbers.</div>';
 
-    h += '<div class="legend"><span class="key spots"></span>'
-      + esc(MEASURES.filter(function (m) { return m[0] === measure; })[0][1]);
-    series.forEach(function (s2, si) {
-      var col = s2.sum ? "#FFFFFF" : TRENDCOLS[si % TRENDCOLS.length];
-      h += '<span class="key" style="background:' + col + '"></span>' + esc(s2.name);
+    var h = '<div class="grp" id="trendbox"><div class="grph">Trend' + (T.test ? '<span class="simtag">Simulated data</span>' : '') + '</div>'
+      + '<div class="chips rangechips">';
+    TREND_RANGES.forEach(function (r) {
+      h += '<button class="chip' + (trendRange === r[0] ? " on" : "") + '" data-trange="' + r[0] + '">' + r[1] + '</button>';
     });
-    if (rtAny) h += '<span class="key" style="background:#E4737E;height:4px"></span>routine skipped'
-                 + '<span class="key" style="background:#4FBFA8;height:4px"></span>routine done';
-    if (series.length) h += '<span class="scaleno">all groups 0\u2013' + Math.round(oMax) + ' g</span>';
-    h += '</div>';
+    h += '</div>' + read + s
+      + '<div class="legend"><span class="key kbar"></span>each day<span class="key kline"></span>average of the last 7 days'
+      + (T.laser.some(Boolean) ? '<span class="key laser"></span>laser' : '') + '</div>'
+      + '<div class="tcap">' + trendCaption(T).map(function (l) { return '<div>' + esc(l) + '</div>'; }).join("") + '</div>';
 
+    var nFlags = trendGroups.filter(function (t) { return !isNutLine(t); }).length;
     h += '<div class="chips trendchips">';
-    TRENDABLE.forEach(function (t, i) {
-      var on = trendGroups.indexOf(t) >= 0;
-      var col = on ? TRENDCOLS[trendGroups.indexOf(t) % TRENDCOLS.length] : "";
-      h += '<button class="chip' + (on ? " on" : "") + '" data-trend="' + esc(t) + '"'
-        + (on && !trendSum ? ' style="border-color:' + col + ';color:' + col + '"' : "") + '>'
-        + esc(t.split(" ")[0]) + '</button>';
+    TRENDABLE.forEach(function (t) {
+      var on = trendGroups.indexOf(t) >= 0, col = on ? TRENDCOLS[trendGroups.indexOf(t) % TRENDCOLS.length] : "";
+      h += '<button class="chip' + (on ? " on" : "") + '" data-trend="' + esc(t) + '">'
+        + (on && !(trendSum && !isNutLine(t) && nFlags > 1) ? '<span class="trk" style="background:' + col + '"></span>' : "")
+        + esc(TREND_SHORT[t] || t) + '</button>';
     });
     h += '</div>';
     if (trendGroups.length > 1) {
       h += '<div class="chips" style="margin-top:6px">'
-        + '<button class="chip' + (trendSum ? " on" : "") + '" data-trendsum="1">'
-        + (trendSum ? "\u2713 " : "") + 'Add them together</button>'
+        + (nFlags > 1 ? '<button class="chip' + (trendSum ? " on" : "") + '" data-trendsum="1">' + (trendSum ? "✓ " : "") + 'Combine into one</button>' : '')
         + '<button class="chip" data-trendclear="1">Clear all</button></div>';
     }
     return h + '</div>';
@@ -3742,76 +4054,50 @@
   }
 
   function analyse(l, m) {
-    var out = [], days = Object.keys(state.days), cache = {};
-    days.forEach(function (d) { cache[d] = effective(state.days[d]); });
+    var out = [], keys = Object.keys(state.days).sort();
+    if (keys.length < 2) return out;
+    var cal = [];
+    for (var d = keys[0]; d <= keys[keys.length - 1]; d = shift(d, 1)) cal.push(d);
+    var V = cal.map(function (dd) { return metric(state.days[dd], m); });        // skin, day by day
+    var cache = {};
+    keys.forEach(function (dd) { cache[dd] = effective(state.days[dd]); });
     var thin = patGuard ? underLogged() : {};
-    var rtIds = routineSteps().map(function (s) { return s.id; });
-    var keepDay = function (sd) { return patFilter !== "routine" || routineClean(state.days[sd]); };
+    var srcOK = cal.map(function (dd) {
+      var e = state.days[dd];
+      return touched(e) && (patFilter !== "routine" || routineClean(e));
+    });
 
     allTags().forEach(function (t) {
       var byAmount = (mode === "amount" || mode === "peak") && doseable(t);
       var peaked = (mode === "peak");
       var foodish = kindOf(t) !== "tag";
-      var pairs = [];
-      days.forEach(function (d) {
-        var v = metric(state.days[d], m); if (v == null) return;
-        var sd = shift(d, -l), src = state.days[sd];
-        if (!touched(src)) return;
-        if (foodish && thin[sd]) return;          // "not logged" must not read as "not eaten"
-        if (!keepDay(sd)) return;
-        pairs.push({ v: v, on: (cache[sd]||[]).indexOf(t) >= 0,
-                     g: byAmount ? (peaked ? peakDose(src, t) : dose(src, t)) : 0 });
+      // exposure each day; null = can't say (not logged, filtered out, or thin while "not written down" mustn't read as "not eaten")
+      var X = cal.map(function (dd, j) {
+        if (!srcOK[j] || (foodish && thin[dd])) return null;
+        var src = state.days[dd];
+        return byAmount ? (peaked ? peakDose(src, t) : dose(src, t)) : ((cache[dd] || []).indexOf(t) >= 0 ? 1 : 0);
       });
-      if (pairs.length < 6) return;
-
-      var A = [], B = [], cut = null;
-      if (byAmount) {
-        cut = median(pairs.map(function (p) { return p.g; }));
-        // a median of zero means most days have none — fall back to any-vs-none
-        if (cut <= 0) cut = 0;
-        pairs.forEach(function (p) { (p.g > cut ? A : B).push(p.v); });
-      } else {
-        pairs.forEach(function (p) { (p.on ? A : B).push(p.v); });
-      }
-      if (A.length < 3 || B.length < 3) return;
-      var a = mean(A), b = mean(B);
-      out.push({ tag:t, a:a, b:b, delta:a-b, na:A.length, nb:B.length, A:A, B:B,
-                 byAmount: byAmount, peaked: peaked, cut: cut,
-                 hiAvg: byAmount ? Math.round(mean(pairs.filter(function(p){return p.g>cut;}).map(function(p){return p.g;}))) : null });
+      var r = compareSeries(V, X, l, byAmount);
+      if (!r) return;
+      r.tag = t; r.byAmount = byAmount; r.peaked = peaked;
+      out.push(r);
     });
 
     // real sugar grams from nutrition tables, only on days where most foods have a value;
     // a day that is mostly unknown would otherwise look like a low-sugar day
-    (function () {
-      var pairs = [];
-      days.forEach(function (d) {
-        var v = metric(state.days[d], m); if (v == null) return;
-        var sd = shift(d, -l), src = state.days[sd];
-        if (!touched(src) || !keepDay(sd)) return;
-        var nd = nutDay(src, "sugar");
-        if (!nd.of || nd.known / nd.of < SUGAR_MIN_COVER) return;
-        pairs.push({ v: v, g: nd.g });
-      });
-      if (pairs.length < 6) return;
-      var cut = median(pairs.map(function (p) { return p.g; })), A = [], B = [];
-      pairs.forEach(function (p) { (p.g > cut ? A : B).push(p.v); });
-      if (A.length < 3 || B.length < 3) return;
-      out.push({ tag: SUGAR_T, a: mean(A), b: mean(B), delta: mean(A) - mean(B), na: A.length, nb: B.length, A: A, B: B,
-                 byAmount: true, cut: cut, hiAvg: Math.round(mean(pairs.filter(function (p) { return p.g > cut; }).map(function (p) { return p.g; }))) });
-    })();
+    var XS = cal.map(function (dd, j) {
+      if (!srcOK[j]) return null;
+      var nd = nutDay(state.days[dd], "sugar");
+      return (nd.of && nd.known / nd.of >= SUGAR_MIN_COVER) ? nd.g : null;
+    });
+    var rs = compareSeries(V, XS, l, true);
+    if (rs) { rs.tag = SUGAR_T; rs.byAmount = true; out.push(rs); }
 
-    // routine steps: compared only across days where the step was recorded either way
+    // routine steps: compared only across days where the step was recorded either way (1 = skipped)
     if (patFilter !== "routine") routineFactors().forEach(function (rf) {
-      var A = [], B = [];
-      days.forEach(function (d) {
-        var v = metric(state.days[d], m); if (v == null) return;
-        var st = routineState(state.days[shift(d, -l)], rf.ids);
-        if (st == null) return;
-        (st === 1 ? A : B).push(v);
-      });
-      if (A.length < 3 || B.length < 3) return;
-      var a = mean(A), b = mean(B);
-      out.push({ tag: rf.label, a: a, b: b, delta: a - b, na: A.length, nb: B.length, A: A, B: B, routine: true });
+      var XR = cal.map(function (dd) { return routineState(state.days[dd], rf.ids); });
+      var rr = compareSeries(V, XR, l, false);
+      if (rr) { rr.tag = rf.label; rr.routine = true; out.push(rr); }
     });
     return out;
   }
@@ -3931,6 +4217,8 @@
 
   function bind() {
     document.getElementById("app").onclick = function (ev) {
+      var tz = ev.target.closest && ev.target.closest("[data-tday]");
+      if (tz) { var tdy = tz.getAttribute("data-tday"); trendPick = trendPick === tdy ? null : tdy; return render(); }
       var t = ev.target.closest("button"); if (!t) return;
       var d = t.dataset;
 
@@ -4390,6 +4678,14 @@
       if (d.lag === "0") { lag = 0; return render(); }
       if (d.measure) { measure = d.measure; return render(); }
       if (d.mode) { mode = d.mode; return render(); }
+      if (d.trange != null) { trendRange = +d.trange; return render(); }
+      if (d.tstep) {
+        var TD = trendData(); if (!TD) return;
+        var i0 = trendPick ? TD.dates.indexOf(trendPick) : -1;
+        if (i0 < 0) i0 = +d.tstep < 0 ? TD.dates.length : -1;
+        trendPick = TD.dates[Math.max(0, Math.min(TD.dates.length - 1, i0 + (+d.tstep)))];
+        return render();
+      }
       if (d.trend != null) {
         var ti = trendGroups.indexOf(d.trend);
         if (ti >= 0) trendGroups.splice(ti, 1); else trendGroups.push(d.trend);
